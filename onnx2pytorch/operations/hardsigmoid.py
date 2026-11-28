@@ -10,7 +10,7 @@ class Hardsigmoid(nn.Module):
         If alpha and beta same as default values for torch's Hardsigmoid,
         return torch's Hardsigmoid. Else, return custom Hardsigmoid.
         """
-        if math.isclose(alpha, 1 / 6, abs_tol=1e-2) and beta == 0.5:
+        if alpha == torch.tensor(1 / 6, dtype=torch.float32).item() and beta == 0.5:
             return nn.Hardsigmoid()
         else:
             return super().__new__(cls)
