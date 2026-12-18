@@ -29,6 +29,7 @@ class SubgraphOperator(nn.Module):
         batch_dim,
         body: onnx.GraphProto = None,
         enable_pruning=False,
+        custom_ops=None,
     ):
         super().__init__()
         self.ops = import_module("onnx2pytorch.convert.operations")
@@ -37,6 +38,7 @@ class SubgraphOperator(nn.Module):
         self.opset_version = opset_version
         self.batch_dim = batch_dim
         self.enable_pruning = enable_pruning
+        self.custom_ops = custom_ops
 
         if body is not None:
             self.body = body
@@ -53,7 +55,11 @@ class SubgraphOperator(nn.Module):
         """Convert a subgraph's nodes to submodules and its initializers to buffers."""
         mapping = {}
         for op_id, op_name, op in self.ops.convert_operations(
-            graph, self.opset_version, self.batch_dim, self.enable_pruning
+            graph,
+            self.opset_version,
+            self.batch_dim,
+            self.enable_pruning,
+            self.custom_ops,
         ):
             submodule_name = prefix + op_name
             setattr(self, submodule_name, op)

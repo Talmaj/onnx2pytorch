@@ -23,13 +23,14 @@ class Scan(SubgraphOperator):
         scan_output_axes=None,
         scan_output_directions=None,
         enable_pruning=False,
+        custom_ops=None,
     ):
         if opset_version < 9:
             # Scan-8 prepends sequence_lens and gives every tensor a batch dimension
             raise NotImplementedError(
                 "Scan at opset {} not implemented.".format(opset_version)
             )
-        super().__init__(opset_version, batch_dim, body, enable_pruning)
+        super().__init__(opset_version, batch_dim, body, enable_pruning, custom_ops)
         self.num_scan_inputs = num_scan_inputs
         self.scan_input_axes = scan_input_axes
         self.scan_input_directions = scan_input_directions

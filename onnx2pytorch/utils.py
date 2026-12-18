@@ -284,6 +284,11 @@ def get_activation_value(onnx_model, inputs, activation_names):
     if not isinstance(activation_names, (list, tuple)):
         activation_names = [activation_names]
 
+    # Work on a copy, the caller's model must keep its outputs
+    model_copy = onnx.ModelProto()
+    model_copy.CopyFrom(onnx_model)
+    onnx_model = model_copy
+
     # clear output
     while len(onnx_model.graph.output):
         onnx_model.graph.output.pop()

@@ -76,6 +76,64 @@ def _is_only_consumer(onnx_graph, value_name, node_index):
     )
 
 
+DEFAULT_DOMAINS = ("", "ai.onnx")
+
+
+def normalize_custom_ops(custom_ops):
+    """
+    Validate user supplied custom_ops and key them by (domain, op_type).
+
+    A plain op_type key matches nodes of any domain and is stored with domain
+    None. A (domain, op_type) key only matches nodes of that domain. Warns when
+    a key overrides an operator that has a built-in converter.
+    """
+    if not custom_ops:
+        return {}
+    normalized = {}
+    for key, factory in custom_ops.items():
+        if isinstance(key, str):
+            domain, op_type = None, key
+        elif (
+            isinstance(key, tuple)
+            and len(key) == 2
+            and all(isinstance(k, str) for k in key)
+        ):
+            domain, op_type = key
+            if domain in DEFAULT_DOMAINS:
+                domain = ""
+        else:
+            raise TypeError(
+                "custom_ops keys must be an op_type or a (domain, op_type) tuple "
+                "of strings, got {!r}.".format(key)
+            )
+        if not callable(factory):
+            raise TypeError(
+                "custom_ops[{!r}] must be a callable taking the onnx node, "
+                "got {}.".format(key, type(factory).__name__)
+            )
+        if domain in (None, "") and onnx.defs.has(op_type):
+            warnings.warn(
+                "custom_ops overrides the built-in converter for op_type={}.".format(
+                    op_type
+                ),
+                UserWarning,
+                stacklevel=3,
+            )
+        normalized[(domain, op_type)] = factory
+    return normalized
+
+
+def find_custom_op(custom_ops, node):
+    """Return the custom_ops factory registered for node, or None."""
+    if not custom_ops:
+        return None
+    domain = "" if node.domain in DEFAULT_DOMAINS else node.domain
+    factory = custom_ops.get((domain, node.op_type))
+    if factory is None:
+        factory = custom_ops.get((None, node.op_type))
+    return factory
+
+
 def convert_binary_operation(node, torch_op, op):
     """Pre-7 arithmetic operators carry explicit broadcast and axis attributes."""
     kwargs = extract_attributes(node)
@@ -84,7 +142,9 @@ def convert_binary_operation(node, torch_op, op):
     return op
 
 
-def convert_operations(onnx_graph, opset_version, batch_dim=0, enable_pruning=True):
+def convert_operations(
+    onnx_graph, opset_version, batch_dim=0, enable_pruning=True, custom_ops=None
+):
     """
     Convert onnx model operations. Yields onnx's operator_id, operator_name and
     converted pytorch operator.
@@ -99,6 +159,9 @@ def convert_operations(onnx_graph, opset_version, batch_dim=0, enable_pruning=Tr
         Usually 0 for computer vision models and 1 for NLP models.
     enable_pruning: bool
         Track kept/pruned indices between different calls to forward pass.
+    custom_ops: dict
+        Converters for operators, normalized by normalize_custom_ops. They take
+        precedence over the built-in converters.
 
     Returns
     -------
@@ -110,7 +173,10 @@ def convert_operations(onnx_graph, opset_version, batch_dim=0, enable_pruning=Tr
         # extract only useful inputs
         params = [weights[par_name] for par_name in node.input if par_name in weights]
 
-        if node.op_type == "Abs":
+        custom_factory = find_custom_op(custom_ops, node)
+        if custom_factory is not None:
+            op = CustomOperator(custom_factory(node), len(node.output))
+        elif node.op_type == "Abs":
             op = OperatorWrapper(torch.abs)
         elif node.op_type == "Acos":
             op = OperatorWrapper(torch.acos)
@@ -275,6 +341,7 @@ def convert_operations(onnx_graph, opset_version, batch_dim=0, enable_pruning=Tr
                 opset_version=opset_version,
                 batch_dim=batch_dim,
                 enable_pruning=enable_pruning,
+                custom_ops=custom_ops,
                 **extract_attributes(node),
             )
         elif node.op_type == "ImageDecoder":
@@ -304,6 +371,7 @@ def convert_operations(onnx_graph, opset_version, batch_dim=0, enable_pruning=Tr
                 opset_version=opset_version,
                 batch_dim=batch_dim,
                 enable_pruning=enable_pruning,
+                custom_ops=custom_ops,
                 **extract_attributes(node),
             )
         elif node.op_type == "LpNormalization":
@@ -471,6 +539,7 @@ def convert_operations(onnx_graph, opset_version, batch_dim=0, enable_pruning=Tr
                 opset_version=opset_version,
                 batch_dim=batch_dim,
                 enable_pruning=enable_pruning,
+                custom_ops=custom_ops,
                 **extract_attributes(node),
             )
         elif node.op_type == "Scatter":
@@ -498,6 +567,7 @@ def convert_operations(onnx_graph, opset_version, batch_dim=0, enable_pruning=Tr
                 opset_version=opset_version,
                 batch_dim=batch_dim,
                 enable_pruning=enable_pruning,
+                custom_ops=custom_ops,
                 **extract_attributes(node),
             )
         elif node.op_type == "Shape":
@@ -593,19 +663,14 @@ def convert_operations(onnx_graph, opset_version, batch_dim=0, enable_pruning=Tr
         elif node.op_type == "Where":
             op = Where()
         else:
-            op = getattr(torch, node.op_type.lower(), None)
-            if op is None:
-                raise NotImplementedError(
-                    "Conversion not implemented for op_type={}.".format(node.op_type)
+            # Never resolve an unknown op_type by name (e.g. getattr(torch, ...)):
+            # the model file would choose which function runs. See custom_ops.
+            raise NotImplementedError(
+                "Conversion not implemented for op_type={!r} (domain={!r}). "
+                "Pass a converter with ConvertModel(..., custom_ops=...).".format(
+                    node.op_type, node.domain
                 )
-            else:
-                warnings.warn(
-                    "No explicit conversion for op_type={}, guessing torch.{}. "
-                    "Attributes are ignored and the result might differ.".format(
-                        node.op_type, node.op_type.lower()
-                    ),
-                    RuntimeWarning,
-                )
+            )
 
         op_name = "{}_{}".format(node.op_type, node.output[0])
         op_id = node.output[0]
