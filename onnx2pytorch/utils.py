@@ -41,6 +41,20 @@ def resolve_omitted_inputs(in_activations):
     return [None if act is OMITTED_INPUT else act for act in in_activations]
 
 
+def check_sequence(value, op_name):
+    """
+    Raise unless value is a sequence, as the sequence operators produce it.
+
+    Sequences are lists of tensors. Iterating or indexing anything else, such
+    as a string tensor, would hand raw Python objects to the next operator.
+    """
+    if not isinstance(value, (list, tuple)):
+        raise TypeError(
+            "{} expects a sequence, got {}.".format(op_name, type(value).__name__)
+        )
+    return value
+
+
 def cosine_window(size, periodic, coefficients):
     """
     Evaluate a cosine-sum window as defined by the ONNX windowing operators.
@@ -283,6 +297,11 @@ def get_activation_value(onnx_model, inputs, activation_names):
 
     if not isinstance(activation_names, (list, tuple)):
         activation_names = [activation_names]
+
+    # Work on a copy, the caller's model must keep its outputs
+    model_copy = onnx.ModelProto()
+    model_copy.CopyFrom(onnx_model)
+    onnx_model = model_copy
 
     # clear output
     while len(onnx_model.graph.output):

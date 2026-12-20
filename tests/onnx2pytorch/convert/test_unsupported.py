@@ -6,7 +6,8 @@ import re
 import numpy as np
 import onnx
 import pytest
-from onnx import defs, helper, TensorProto
+import torch
+from onnx import defs, helper, numpy_helper, TensorProto
 
 from onnx2pytorch.convert import ConvertModel
 from onnx2pytorch.convert.operations import convert_operations
@@ -112,12 +113,8 @@ def test_pad_with_unknown_mode_is_rejected():
         ConvertModel(model)
 
 
-def test_no_onnx_operator_relies_on_the_torch_name_fallback():
-    """convert_operations ends in getattr(torch, op_type.lower()), which guesses.
-
-    Every ai.onnx operator must be dispatched explicitly instead, so that a new
-    onnx release cannot silently start resolving an operator by name alone.
-    """
+def test_every_onnx_operator_is_dispatched_explicitly():
+    """Unknown op types raise, so every ai.onnx operator needs its own branch."""
     source = inspect.getsource(convert_operations)
     dispatched = set(re.findall(r'node\.op_type == "([A-Za-z0-9_]+)"', source))
     schemas = {
@@ -126,3 +123,163 @@ def test_no_onnx_operator_relies_on_the_torch_name_fallback():
         if s.domain in ("", "ai.onnx")
     }
     assert sorted(schemas - dispatched) == []
+
+
+# op_types a model could use to reach torch functions by name, as the removed
+# getattr(torch, op_type.lower()) fallback allowed.
+TORCH_NAME_OP_TYPES = [
+    "is_tensor",
+    "from_file",
+    "index_put_",
+    "_import_dotted_name",
+    "load",
+    "save",
+    "abs",
+    "ABS",
+]
+
+
+@pytest.mark.parametrize("op_type", TORCH_NAME_OP_TYPES)
+def test_op_type_is_never_resolved_to_a_torch_function(op_type):
+    graph = helper.make_graph(
+        [helper.make_node(op_type, ["x"], ["y"])],
+        "torch_name",
+        [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1])],
+        [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1])],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
+    with pytest.raises(NotImplementedError, match="Conversion not implemented"):
+        ConvertModel(model)
+
+
+def make_torch_reflection_exploit(target, marker):
+    """
+    The model from the arbitrary code execution report against <= 0.6.0.
+
+    It writes a pickle to target through torch.from_file and loads it with
+    torch.load(target, None, pickle), which runs "touch marker".
+    """
+    payload = "cos\nsystem\n(S'touch {}'\ntR.".format(marker).encode()
+    payload += b" " * (-len(payload) % 4)
+    n = len(payload) // 4
+    vals = np.frombuffer(payload, dtype="<f4").copy()
+
+    initializers = [
+        helper.make_tensor("path_seq", TensorProto.STRING, [1], [target.encode()]),
+        helper.make_tensor("mod_seq", TensorProto.STRING, [1], [b"pickle"]),
+        numpy_helper.from_array(np.array(0, dtype=np.int64), "zero"),
+        numpy_helper.from_array(np.array(n, dtype=np.int64), "nelem"),
+        numpy_helper.from_array(np.arange(n, dtype=np.int64), "idx"),
+        numpy_helper.from_array(vals, "vals"),
+    ]
+    nodes = [
+        helper.make_node("SequenceAt", ["path_seq", "zero"], ["path"]),
+        helper.make_node("SequenceAt", ["mod_seq", "zero"], ["modname"]),
+        helper.make_node("is_tensor", ["zero"], ["true_"]),
+        helper.make_node("from_file", ["path", "true_", "nelem"], ["buf"]),
+        helper.make_node("SequenceConstruct", ["idx"], ["idx_list"]),
+        helper.make_node("index_put_", ["buf", "idx_list", "vals"], ["written"]),
+        helper.make_node("_import_dotted_name", ["modname"], ["pk"]),
+        helper.make_node("load", ["path", "", "pk"], ["loaded"]),
+        helper.make_node("Identity", ["x"], ["y"]),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        "innocent_model",
+        [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1])],
+        [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1])],
+        initializer=initializers,
+    )
+    return helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
+
+
+def test_torch_reflection_exploit_is_rejected_at_conversion(tmp_path):
+    target = tmp_path / "payload"
+    marker = tmp_path / "pwned"
+    model = make_torch_reflection_exploit(str(target), str(marker))
+    with pytest.raises(NotImplementedError, match="is_tensor"):
+        ConvertModel(model)
+    assert not target.exists()
+    assert not marker.exists()
+
+
+def test_sequence_at_rejects_a_string_tensor():
+    """Indexing a string tensor would hand a raw Python str to the next node."""
+    graph = helper.make_graph(
+        [helper.make_node("SequenceAt", ["strings", "zero"], ["y"])],
+        "sequence_at_string",
+        [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1])],
+        [helper.make_tensor_value_info("y", TensorProto.STRING, [])],
+        initializer=[
+            helper.make_tensor("strings", TensorProto.STRING, [1], [b"pickle"]),
+            numpy_helper.from_array(np.array(0, dtype=np.int64), "zero"),
+        ],
+    )
+    model = ConvertModel(
+        helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
+    )
+    with pytest.raises(TypeError, match="SequenceAt expects a sequence"):
+        model(torch.zeros(1))
+
+
+def string_sequence_model(nodes, output_type=TensorProto.STRING, extra_inits=()):
+    graph = helper.make_graph(
+        nodes,
+        "string_sequence",
+        [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1])],
+        [helper.make_tensor_value_info("y", output_type, None)],
+        initializer=[
+            helper.make_tensor("strings", TensorProto.STRING, [1], [b"pickle"]),
+            numpy_helper.from_array(np.array(0, dtype=np.int64), "zero"),
+            *extra_inits,
+        ],
+    )
+    return ConvertModel(
+        helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
+    )
+
+
+@pytest.mark.parametrize(
+    "nodes, op_name",
+    [
+        # Laundering the string tensor through SequenceInsert or SequenceErase
+        # used to turn it into a list that SequenceAt then accepted.
+        (
+            [
+                helper.make_node("SequenceInsert", ["strings", "x"], ["seq"]),
+                helper.make_node("SequenceAt", ["seq", "zero"], ["y"]),
+            ],
+            "SequenceInsert",
+        ),
+        (
+            [
+                helper.make_node("SequenceErase", ["strings"], ["seq"]),
+                helper.make_node("SequenceAt", ["seq", "zero"], ["y"]),
+            ],
+            "SequenceErase",
+        ),
+        ([helper.make_node("SequenceLength", ["strings"], ["y"])], "SequenceLength"),
+        (
+            [helper.make_node("ConcatFromSequence", ["strings"], ["y"], axis=0)],
+            "ConcatFromSequence",
+        ),
+    ],
+)
+def test_sequence_ops_reject_a_string_tensor(nodes, op_name):
+    model = string_sequence_model(nodes)
+    with pytest.raises(TypeError, match="{} expects a sequence".format(op_name)):
+        model(torch.zeros(1))
+
+
+def test_sequence_map_rejects_a_string_tensor():
+    body = helper.make_graph(
+        [helper.make_node("Identity", ["element"], ["out"])],
+        "body",
+        [helper.make_tensor_value_info("element", TensorProto.STRING, None)],
+        [helper.make_tensor_value_info("out", TensorProto.STRING, None)],
+    )
+    model = string_sequence_model(
+        [helper.make_node("SequenceMap", ["strings"], ["y"], body=body)]
+    )
+    with pytest.raises(TypeError, match="SequenceMap expects a sequence"):
+        model(torch.zeros(1))

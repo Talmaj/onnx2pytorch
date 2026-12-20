@@ -6,10 +6,11 @@ Test-case links point at the pinned commit [`0dd7987`](https://github.com/onnx/o
 
 **All 115 operators listed here are now implemented** out of 203 total `ai.onnx` operators considered (88 more were already supported before this list was written — see bottom of file). This excludes the `ai.onnx.ml` (classical ML), `ai.onnx.preview`, and `ai.onnx.preview.training` domains, which are out of scope for a neural-network-focused converter; ping if you want those added too.
 
-> Note: every operator listed here now has an explicit branch in `convert_operations()`. The generic
-> `getattr(torch, op_type.lower())` fallback is still there for forward compatibility, but
-> `tests/onnx2pytorch/convert/test_unsupported.py` asserts that no operator in the installed `ai.onnx`
-> schema set resolves through it, and reaching it now raises a `RuntimeWarning`.
+> Note: every operator listed here has an explicit branch in `convert_operations()`. Any other
+> `op_type` raises `NotImplementedError` unless it is handled by `ConvertModel(..., custom_ops=...)`.
+> The former `getattr(torch, op_type.lower())` fallback was removed in 0.6.1, as it let a model file
+> call arbitrary `torch` functions. `tests/onnx2pytorch/convert/test_unsupported.py` asserts that
+> every operator in the installed `ai.onnx` schema set is dispatched explicitly.
 
 ### Partially supported
 

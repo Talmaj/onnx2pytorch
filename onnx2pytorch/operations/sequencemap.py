@@ -1,4 +1,5 @@
 from onnx2pytorch.operations.subgraph import SubgraphOperator
+from onnx2pytorch.utils import check_sequence
 
 
 class SequenceMap(SubgraphOperator):
@@ -26,6 +27,7 @@ class SequenceMap(SubgraphOperator):
         outputs: list
             One output sequence per body output.
         """
+        check_sequence(input_sequence, "SequenceMap")
         buffer_modules = enclosing_modules + (self,)
         outputs = [[] for _ in self.output_names]
 

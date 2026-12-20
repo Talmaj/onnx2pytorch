@@ -24,6 +24,7 @@ from .convinteger import ConvInteger
 from .convtranspose import ConvTranspose
 from .cumprod import CumProd
 from .cumsum import CumSum
+from .custom import CustomOperator
 from .deformconv import DeformConv
 from .depthtospace import DepthToSpace
 from .dequantizelinear import DequantizeLinear
@@ -174,6 +175,7 @@ __all__ = [
     "ConvTranspose",
     "CumProd",
     "CumSum",
+    "CustomOperator",
     "DeformConv",
     "DepthToSpace",
     "DequantizeLinear",

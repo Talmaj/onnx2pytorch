@@ -19,6 +19,32 @@ onnx_model = onnx.load(path_to_onnx_model)
 pytorch_model = ConvertModel(onnx_model)
 ```
 
+### Custom operators
+Operators without a built-in converter raise `NotImplementedError`. Custom-domain operators
+and operators from newer ONNX releases can be added with `custom_ops`, without changing the library.
+Keys are an `op_type` (matching any domain) or a `(domain, op_type)` tuple. Values are factories
+that receive the `onnx.NodeProto` and return an `nn.Module` or callable. The converted model calls
+it with the node's inputs in ONNX order. It returns one value, or a tuple with one value per output
+if the node has several.
+```
+import torch
+from onnx2pytorch import ConvertModel
+from onnx2pytorch.convert.attribute import extract_attributes
+
+pytorch_model = ConvertModel(
+    onnx_model,
+    custom_ops={
+        ("com.example", "FancyOp"): lambda node: FancyOp(),
+        "LeakyRelu": lambda node: torch.nn.LeakyReLU(**extract_attributes(node)),
+    },
+)
+```
+A key that matches an operator with a built-in converter (`LeakyRelu` above) replaces it and warns.
+Pass `debug=True` as well to check a custom operator against onnxruntime (see [Debugging](#debugging)).
+This only works for operators onnxruntime can run.
+
+Only pass converters you trust. The model file selects which of them run.
+
 ## Operator coverage
 [ONNX_OPERATOR_CHECKLIST.md](ONNX_OPERATOR_CHECKLIST.md) lists every `ai.onnx` operator the
 converter implements, along with the ones that are only partially supported. Operators and
@@ -76,4 +102,5 @@ Add any custom models to `./fixtures` folder to test their conversion.
 ### Debugging
 Set `ConvertModel(..., debug=True)` to compare each converted
 activation from PyTorch with the activation from onnxruntime.  
-This helps identify where in the graph the activations start to differ.
+This helps identify where in the graph the activations start to differ,
+and checks that operators passed through `custom_ops` produce the right output.

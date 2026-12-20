@@ -18,7 +18,9 @@ from onnx2pytorch.constants import (
 )
 from onnx2pytorch.convert.debug import debug_model_conversion
 from onnx2pytorch.convert.operations import (
+    DEFAULT_DOMAINS,
     convert_operations,
+    normalize_custom_ops,
     get_buffer_name,
     get_init_parameter,
     Loop,
@@ -32,17 +34,15 @@ from onnx2pytorch.utils import (
 )
 
 
-SUBGRAPH_OP_TYPES = ("Loop", "Scan", "SequenceMap", "If")
-
-DEFAULT_DOMAINS = ("", "ai.onnx")
+SUBGRAPH_MODULES = (Loop, SubgraphOperator)
 
 
-def get_opset_version(onnx_model):
+def get_opset_version(onnx_model, known_domains=()):
     """Look up the version the model imports for the default ONNX domain."""
     versions = {imp.domain: imp.version for imp in onnx_model.opset_import}
     for domain in DEFAULT_DOMAINS:
         if domain in versions:
-            unknown = sorted(set(versions) - set(DEFAULT_DOMAINS))
+            unknown = sorted(set(versions) - set(DEFAULT_DOMAINS) - set(known_domains))
             if unknown:
                 warnings.warn(
                     "Model imports domains that are not understood: {}.".format(
@@ -80,27 +80,32 @@ def compute_activation_dependencies(onnx_graph, model, mapping):
         out_op_id = node.output[0]
         for in_op_id in node.input:
             needed_by[in_op_id].add(out_op_id)
-        if node.op_type in SUBGRAPH_OP_TYPES:
-            # Look at nodes in the subgraph(s)
-            l1 = getattr(model, mapping[out_op_id])  # If, Loop, Scan or SequenceMap
-            for body_l1, mapping_l1 in l1.subgraph_mappings:
-                for node_l1 in body_l1.node:
-                    for in_op_id in node_l1.input:
-                        # Treating node (outer loop) as dependent, not node_l1
-                        needed_by[in_op_id].add(out_op_id)
-                    if node_l1.op_type in SUBGRAPH_OP_TYPES:
-                        l2 = getattr(l1, mapping_l1[node_l1.output[0]])
-                        for body_l2, _ in l2.subgraph_mappings:
-                            for node_l2 in body_l2.node:
-                                for in_op_id in node_l2.input:
-                                    # Treating node (outer loop) as dependent
-                                    needed_by[in_op_id].add(out_op_id)
-                                if node_l2.op_type in SUBGRAPH_OP_TYPES:
-                                    # TODO: make this recursive for nested loops
-                                    raise NotImplementedError(
-                                        "Activation garbage collection not implemented "
-                                        "for >2 nested loops."
-                                    )
+        # Go by the converted module, not node.op_type: a custom_ops converter
+        # may handle a node named If, Loop, Scan or SequenceMap.
+        l1 = getattr(model, mapping[out_op_id])
+        if not isinstance(l1, SUBGRAPH_MODULES):
+            continue
+        # Look at nodes in the subgraph(s)
+        for body_l1, mapping_l1 in l1.subgraph_mappings:
+            for node_l1 in body_l1.node:
+                for in_op_id in node_l1.input:
+                    # Treating node (outer loop) as dependent, not node_l1
+                    needed_by[in_op_id].add(out_op_id)
+                l2 = getattr(l1, mapping_l1[node_l1.output[0]])
+                if not isinstance(l2, SUBGRAPH_MODULES):
+                    continue
+                for body_l2, mapping_l2 in l2.subgraph_mappings:
+                    for node_l2 in body_l2.node:
+                        for in_op_id in node_l2.input:
+                            # Treating node (outer loop) as dependent
+                            needed_by[in_op_id].add(out_op_id)
+                        l3 = getattr(l2, mapping_l2[node_l2.output[0]])
+                        if isinstance(l3, SUBGRAPH_MODULES):
+                            # TODO: make this recursive for nested loops
+                            raise NotImplementedError(
+                                "Activation garbage collection not implemented "
+                                "for >2 nested loops."
+                            )
     needed_by.default_factory = None
     return needed_by
 
@@ -113,6 +118,7 @@ class ConvertModel(nn.Module):
         experimental=False,
         debug=False,
         enable_pruning=False,
+        custom_ops=None,
     ):
         """
         Convert onnx model to pytorch.
@@ -125,8 +131,17 @@ class ConvertModel(nn.Module):
             Dimension of the batch.
         experimental: bool
             At the moment it does not do anything anymore. Default: False
+        debug: bool
+            Compare every activation against onnxruntime during the forward pass.
         enable_pruning: bool
             Track kept/pruned indices between different calls to forward pass.
+        custom_ops: dict
+            Converters for operators without a built-in one, or to replace a
+            built-in one (which warns). Keys are an op_type, matching any
+            domain, or a (domain, op_type) tuple. Values are callables taking
+            the onnx.NodeProto and returning an nn.Module or callable. It is
+            called with the node's inputs in ONNX order and returns one value,
+            or a sequence with one value per output if the node has several.
 
         Returns
         -------
@@ -142,7 +157,10 @@ class ConvertModel(nn.Module):
 
         self.input_names = get_inputs_names(onnx_model.graph)
         self.output_names = get_outputs_names(onnx_model.graph)
-        opset_version = get_opset_version(onnx_model)
+        custom_ops = normalize_custom_ops(custom_ops)
+        opset_version = get_opset_version(
+            onnx_model, known_domains={domain for domain, _ in custom_ops}
+        )
 
         # Create mapping from node (identified by first output) to submodule
         self.mapping = {}
@@ -151,6 +169,7 @@ class ConvertModel(nn.Module):
             opset_version,
             batch_dim,
             enable_pruning,
+            custom_ops,
         ):
             setattr(self, op_name, op)
             if isinstance(op, Loop) and debug:
@@ -183,6 +202,8 @@ class ConvertModel(nn.Module):
             inputs = [input_dict[key] for key in self.input_names]
 
         activations = dict(zip(self.input_names, inputs))
+        # Inputs are freed once consumed, debug mode needs them for every node
+        debug_inputs = list(inputs) if self.debug else None
         still_needed_by = deepcopy(self.needed_by)
 
         for node in self.onnx_model.graph.node:
@@ -265,7 +286,7 @@ class ConvertModel(nn.Module):
                 # compare if the activations of pytorch are the same as from onnxruntime
                 debug_model_conversion(
                     self.onnx_model,
-                    [activations[x] for x in self.input_names],
+                    debug_inputs,
                     [activations[out_op_id] for out_op_id in node.output],
                     node,
                 )
