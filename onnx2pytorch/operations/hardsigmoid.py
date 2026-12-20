@@ -1,7 +1,20 @@
-import math
-
 import torch
 from torch import nn
+
+
+def _equal_as_float32(value, target):
+    """
+    Compare two scalars after rounding both to float32.
+
+    ONNX stores float attributes as float32, but they reach us as Python
+    floats (float64), so 1/6 arrives as 0.1666666716337204 rather than
+    0.16666666666666666. Rounding both sides to float32 matches every
+    spelling of the same float32 value and nothing else.
+    """
+    return bool(
+        torch.as_tensor(value, dtype=torch.float32)
+        == torch.as_tensor(target, dtype=torch.float32)
+    )
 
 
 class Hardsigmoid(nn.Module):
@@ -10,7 +23,7 @@ class Hardsigmoid(nn.Module):
         If alpha and beta same as default values for torch's Hardsigmoid,
         return torch's Hardsigmoid. Else, return custom Hardsigmoid.
         """
-        if math.isclose(alpha, 1 / 6, abs_tol=1e-2) and beta == 0.5:
+        if _equal_as_float32(alpha, 1 / 6) and _equal_as_float32(beta, 0.5):
             return nn.Hardsigmoid()
         else:
             return super().__new__(cls)
