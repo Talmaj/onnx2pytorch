@@ -175,7 +175,7 @@ def convert_operations(
 
         custom_factory = find_custom_op(custom_ops, node)
         if custom_factory is not None:
-            op = CustomOperator(custom_factory(node), len(node.output))
+            op = CustomOperator(custom_factory(node), node.output)
         elif node.op_type == "Abs":
             op = OperatorWrapper(torch.abs)
         elif node.op_type == "Acos":
@@ -397,6 +397,10 @@ def convert_operations(
                     if (
                         next_params
                         and next_node.op_type == "Add"
+                        # Only fold a standard Add: a custom one has to go to
+                        # its own converter.
+                        and next_node.domain in DEFAULT_DOMAINS
+                        and find_custom_op(custom_ops, next_node) is None
                         # The Add has to consume this MatMul, and nothing else
                         # may need the unbiased product, or folding the bias in
                         # would drop a value the graph still reads.

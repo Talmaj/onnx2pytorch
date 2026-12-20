@@ -34,7 +34,7 @@ from onnx2pytorch.utils import (
 )
 
 
-SUBGRAPH_OP_TYPES = ("Loop", "Scan", "SequenceMap", "If")
+SUBGRAPH_MODULES = (Loop, SubgraphOperator)
 
 
 def get_opset_version(onnx_model, known_domains=()):
@@ -80,27 +80,32 @@ def compute_activation_dependencies(onnx_graph, model, mapping):
         out_op_id = node.output[0]
         for in_op_id in node.input:
             needed_by[in_op_id].add(out_op_id)
-        if node.op_type in SUBGRAPH_OP_TYPES:
-            # Look at nodes in the subgraph(s)
-            l1 = getattr(model, mapping[out_op_id])  # If, Loop, Scan or SequenceMap
-            for body_l1, mapping_l1 in l1.subgraph_mappings:
-                for node_l1 in body_l1.node:
-                    for in_op_id in node_l1.input:
-                        # Treating node (outer loop) as dependent, not node_l1
-                        needed_by[in_op_id].add(out_op_id)
-                    if node_l1.op_type in SUBGRAPH_OP_TYPES:
-                        l2 = getattr(l1, mapping_l1[node_l1.output[0]])
-                        for body_l2, _ in l2.subgraph_mappings:
-                            for node_l2 in body_l2.node:
-                                for in_op_id in node_l2.input:
-                                    # Treating node (outer loop) as dependent
-                                    needed_by[in_op_id].add(out_op_id)
-                                if node_l2.op_type in SUBGRAPH_OP_TYPES:
-                                    # TODO: make this recursive for nested loops
-                                    raise NotImplementedError(
-                                        "Activation garbage collection not implemented "
-                                        "for >2 nested loops."
-                                    )
+        # Go by the converted module, not node.op_type: a custom_ops converter
+        # may handle a node named If, Loop, Scan or SequenceMap.
+        l1 = getattr(model, mapping[out_op_id])
+        if not isinstance(l1, SUBGRAPH_MODULES):
+            continue
+        # Look at nodes in the subgraph(s)
+        for body_l1, mapping_l1 in l1.subgraph_mappings:
+            for node_l1 in body_l1.node:
+                for in_op_id in node_l1.input:
+                    # Treating node (outer loop) as dependent, not node_l1
+                    needed_by[in_op_id].add(out_op_id)
+                l2 = getattr(l1, mapping_l1[node_l1.output[0]])
+                if not isinstance(l2, SUBGRAPH_MODULES):
+                    continue
+                for body_l2, mapping_l2 in l2.subgraph_mappings:
+                    for node_l2 in body_l2.node:
+                        for in_op_id in node_l2.input:
+                            # Treating node (outer loop) as dependent
+                            needed_by[in_op_id].add(out_op_id)
+                        l3 = getattr(l2, mapping_l2[node_l2.output[0]])
+                        if isinstance(l3, SUBGRAPH_MODULES):
+                            # TODO: make this recursive for nested loops
+                            raise NotImplementedError(
+                                "Activation garbage collection not implemented "
+                                "for >2 nested loops."
+                            )
     needed_by.default_factory = None
     return needed_by
 

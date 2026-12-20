@@ -220,3 +220,66 @@ def test_sequence_at_rejects_a_string_tensor():
     )
     with pytest.raises(TypeError, match="SequenceAt expects a sequence"):
         model(torch.zeros(1))
+
+
+def string_sequence_model(nodes, output_type=TensorProto.STRING, extra_inits=()):
+    graph = helper.make_graph(
+        nodes,
+        "string_sequence",
+        [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1])],
+        [helper.make_tensor_value_info("y", output_type, None)],
+        initializer=[
+            helper.make_tensor("strings", TensorProto.STRING, [1], [b"pickle"]),
+            numpy_helper.from_array(np.array(0, dtype=np.int64), "zero"),
+            *extra_inits,
+        ],
+    )
+    return ConvertModel(
+        helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
+    )
+
+
+@pytest.mark.parametrize(
+    "nodes, op_name",
+    [
+        # Laundering the string tensor through SequenceInsert or SequenceErase
+        # used to turn it into a list that SequenceAt then accepted.
+        (
+            [
+                helper.make_node("SequenceInsert", ["strings", "x"], ["seq"]),
+                helper.make_node("SequenceAt", ["seq", "zero"], ["y"]),
+            ],
+            "SequenceInsert",
+        ),
+        (
+            [
+                helper.make_node("SequenceErase", ["strings"], ["seq"]),
+                helper.make_node("SequenceAt", ["seq", "zero"], ["y"]),
+            ],
+            "SequenceErase",
+        ),
+        ([helper.make_node("SequenceLength", ["strings"], ["y"])], "SequenceLength"),
+        (
+            [helper.make_node("ConcatFromSequence", ["strings"], ["y"], axis=0)],
+            "ConcatFromSequence",
+        ),
+    ],
+)
+def test_sequence_ops_reject_a_string_tensor(nodes, op_name):
+    model = string_sequence_model(nodes)
+    with pytest.raises(TypeError, match="{} expects a sequence".format(op_name)):
+        model(torch.zeros(1))
+
+
+def test_sequence_map_rejects_a_string_tensor():
+    body = helper.make_graph(
+        [helper.make_node("Identity", ["element"], ["out"])],
+        "body",
+        [helper.make_tensor_value_info("element", TensorProto.STRING, None)],
+        [helper.make_tensor_value_info("out", TensorProto.STRING, None)],
+    )
+    model = string_sequence_model(
+        [helper.make_node("SequenceMap", ["strings"], ["y"], body=body)]
+    )
+    with pytest.raises(TypeError, match="SequenceMap expects a sequence"):
+        model(torch.zeros(1))
