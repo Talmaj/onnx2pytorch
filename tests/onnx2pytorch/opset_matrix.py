@@ -789,6 +789,30 @@ CASES.update(
                     "delta": arr(3, np.int64),
                 },
             ),
+            case(
+                "empty_positive_step",
+                {
+                    "start": arr(0, np.int64),
+                    "limit": arr(np.iinfo(np.int64).min, np.int64),
+                    "delta": arr(1, np.int64),
+                },
+            ),
+            case(
+                "empty_negative_step",
+                {
+                    "start": arr(1, np.int32),
+                    "limit": arr(4, np.int32),
+                    "delta": arr(-1, np.int32),
+                },
+            ),
+            case(
+                "descending_double",
+                {
+                    "start": arr(2.5, np.float64),
+                    "limit": arr(1, np.float64),
+                    "delta": arr(-0.5, np.float64),
+                },
+            ),
         ],
         "ConstantOfShape": [
             case("default", {"s": arr([2, 3], np.int64)}),
