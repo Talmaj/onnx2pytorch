@@ -8,6 +8,7 @@ from onnx2pytorch.convert import ConvertModel
 
 
 def check_cumsum(x, axis, exclusive, reverse):
+    dtype = helper.np_dtype_to_tensor_dtype(x.dtype)
     node = helper.make_node(
         "CumSum",
         inputs=["x", "axis"],
@@ -18,8 +19,8 @@ def check_cumsum(x, axis, exclusive, reverse):
     graph = helper.make_graph(
         [node],
         "cumsum_test",
-        [helper.make_tensor_value_info("x", TensorProto.FLOAT, list(x.shape))],
-        [helper.make_tensor_value_info("y", TensorProto.FLOAT, list(x.shape))],
+        [helper.make_tensor_value_info("x", dtype, list(x.shape))],
+        [helper.make_tensor_value_info("y", dtype, list(x.shape))],
         [helper.make_tensor("axis", TensorProto.INT64, [], [axis])],
     )
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 14)])
@@ -31,7 +32,10 @@ def check_cumsum(x, axis, exclusive, reverse):
     with torch.no_grad():
         y = o2p_model(torch.from_numpy(x))
 
-    np.testing.assert_allclose(y.numpy(), exp_y, rtol=1e-6, atol=1e-6)
+    actual_y = y.numpy()
+    assert actual_y.shape == exp_y.shape
+    assert actual_y.dtype == exp_y.dtype
+    np.testing.assert_allclose(actual_y, exp_y, rtol=1e-6, atol=1e-6)
 
 
 @pytest.mark.parametrize(
@@ -54,3 +58,10 @@ def test_cumsum_3d():
     np.random.seed(0)
     x = np.random.randn(2, 3, 4).astype(np.float32)
     check_cumsum(x, 2, 0, 0)
+
+
+@pytest.mark.parametrize("axis", [1, -2])
+@pytest.mark.parametrize("reverse", [0, 1])
+def test_cumsum_exclusive_empty_axis(axis, reverse):
+    x = np.empty((2, 0, 3), dtype=np.int32)
+    check_cumsum(x, axis, 1, reverse)

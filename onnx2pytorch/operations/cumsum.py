@@ -15,8 +15,10 @@ class CumSum(nn.Module):
         if self.reverse:
             x = torch.flip(x, [dim])
         if self.exclusive:
-            zeros = torch.zeros_like(x.narrow(dim, 0, 1))
-            x = torch.cat((zeros, x.narrow(dim, 0, x.size(dim) - 1)), dim=dim)
+            # Slices stay empty on a zero-length axis without a shape-dependent branch.
+            x = x.transpose(dim, -1)
+            zeros = torch.zeros_like(x[..., :1])
+            x = torch.cat((zeros, x[..., :-1]), dim=-1).transpose(dim, -1)
         y = as_input_dtype(torch.cumsum(x, dim=dim), x)
         if self.reverse:
             y = torch.flip(y, [dim])
