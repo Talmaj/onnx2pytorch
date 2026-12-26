@@ -471,7 +471,7 @@ def convert_operations(
         elif node.op_type == "QLinearMatMul":
             op = QLinearMatMul()
         elif node.op_type == "QuantizeLinear":
-            op = QuantizeLinear(**extract_attributes(node))
+            op = QuantizeLinear(opset_version=opset_version, **extract_attributes(node))
         elif node.op_type == "Range":
             op = Range()
         elif node.op_type == "RandomNormal":

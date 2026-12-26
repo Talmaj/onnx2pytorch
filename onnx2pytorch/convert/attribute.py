@@ -330,6 +330,8 @@ def extract_attributes(node):
             kwargs["periodic"] = extract_attr_values(attr)
         elif attr.name == "perm":
             kwargs["dims"] = extract_attr_values(attr)
+        elif attr.name == "precision" and node.op_type == "QuantizeLinear":
+            kwargs["precision"] = extract_attr_values(attr)
         elif attr.name == "q_num_heads":
             kwargs["q_num_heads"] = extract_attr_values(attr)
         elif attr.name == "qk_matmul_output_mode":
