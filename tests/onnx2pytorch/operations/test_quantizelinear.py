@@ -10,9 +10,13 @@ from onnx2pytorch.convert import ConvertModel
 def build_model(x, y_scale, y_zero_point=None, opset=21, out_type=None, **attrs):
     inputs = ["x", "y_scale"]
     value_infos = [
-        helper.make_tensor_value_info("x", TensorProto.FLOAT, list(x.shape)),
         helper.make_tensor_value_info(
-            "y_scale", TensorProto.FLOAT, list(y_scale.shape)
+            "x", helper.np_dtype_to_tensor_dtype(x.dtype), list(x.shape)
+        ),
+        helper.make_tensor_value_info(
+            "y_scale",
+            helper.np_dtype_to_tensor_dtype(y_scale.dtype),
+            list(y_scale.shape),
         ),
     ]
     feed = {"x": x, "y_scale": y_scale}
@@ -78,6 +82,50 @@ def test_quantize_linear_rounds_half_to_even():
     check_quantize_linear(
         x, np.array(1.0, dtype=np.float32), np.array(0, dtype=np.int8), opset=13
     )
+
+
+@pytest.mark.parametrize(
+    "scale_dtype, precision",
+    [
+        (np.float16, None),
+        (np.float16, TensorProto.FLOAT),
+        (np.float32, TensorProto.FLOAT16),
+    ],
+)
+def test_quantize_linear_division_precision(scale_dtype, precision):
+    # These values become exact ties in float16. The INT16 zero point, however,
+    # must be added after rounding without losing its low bit.
+    x = np.array([0.5001, 1.4999, 2.5, 3.5001], dtype=np.float32)
+    check_quantize_linear(
+        x,
+        np.array(1.0, dtype=scale_dtype),
+        np.array(2049, dtype=np.int16),
+        opset=23,
+        precision=precision,
+    )
+
+
+@pytest.mark.parametrize("opset", [21, 23])
+def test_quantize_linear_float16_default_precision(opset):
+    # 0.5 / float16(0.2) is just above 2.5 in float32 and exactly 2.5 in float16.
+    check_quantize_linear(
+        np.array([0.5, 0.9, 1.1], dtype=np.float16),
+        np.array(0.2, dtype=np.float16),
+        opset=opset,
+    )
+
+
+def test_quantize_linear_integer_scale_preserves_fractional_input():
+    # ORT's CPU kernel does not support INT32 scales. In opset 23 the input
+    # and scale types can differ, so rounding must happen after division.
+    model, feed = build_model(
+        np.array([1.9, 5.9, 9.9, -1.9], dtype=np.float32),
+        np.array(2, dtype=np.int32),
+        np.array(0, dtype=np.int8),
+        opset=23,
+    )
+    y = ConvertModel(model)(*[torch.from_numpy(v) for v in feed.values()])
+    assert torch.equal(y, torch.tensor([1, 3, 5, -1], dtype=torch.int8))
 
 
 def test_quantize_linear_saturates():
