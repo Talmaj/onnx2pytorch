@@ -32,7 +32,11 @@ def build_model(x, x_scale, x_zero_point=None, opset=21, **attrs):
         [node],
         "dequantizelinear_test",
         value_infos,
-        [helper.make_tensor_value_info("y", scale_type, None)],
+        [
+            helper.make_tensor_value_info(
+                "y", attrs.get("output_dtype") or scale_type, None
+            )
+        ],
     )
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)])
     return model, feed
@@ -70,6 +74,21 @@ def test_dequantize_linear_no_zero_point():
     np.random.seed(2)
     x = np.random.randint(0, 255, size=(4, 4)).astype(np.uint8)
     check_dequantize_linear(x, np.array(0.125, dtype=np.float32), opset=13)
+
+
+@pytest.mark.parametrize(
+    "scale_dtype, output_dtype",
+    [(np.float16, TensorProto.FLOAT), (np.float32, TensorProto.FLOAT16)],
+)
+def test_dequantize_linear_output_dtype(scale_dtype, output_dtype):
+    check_dequantize_linear(
+        np.array([[3, 10], [7, 255]], dtype=np.uint8),
+        np.array([0.1, 0.25], dtype=scale_dtype),
+        np.array([0, 2], dtype=np.uint8),
+        opset=23,
+        axis=1,
+        output_dtype=output_dtype,
+    )
 
 
 def test_dequantize_linear_int32():
